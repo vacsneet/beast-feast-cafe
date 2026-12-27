@@ -1,0 +1,161 @@
+import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import { withTransaction } from "@/lib/db";
+import { requireSession } from "@/lib/auth";
+import { getTodayIST } from "@/lib/dates";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+const ALLOWED_UNITS = ["g", "ml", "pcs", "pack", "kg", "l"] as const;
+
+const adjustSchema = z.object({
+  ingredient_id: z.coerce.number().int().positive().optional(),
+  item_name: z.string().trim().min(1).max(100).optional(),
+  unit: z.enum(ALLOWED_UNITS).optional().default("pcs"),
+  category: z.string().trim().max(60).optional().nullable(),
+  movement_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  action: z.enum(["manual_add", "manual_remove", "wastage"]),
+  qty: z.coerce.number().positive("Quantity must be greater than 0.").max(1000000),
+  price: z.coerce.number().finite().min(0).max(99999999).optional().nullable(),
+  note: z.string().trim().max(250).optional().nullable(),
+});
+
+export async function POST(req: NextRequest) {
+  const auth = await requireSession();
+  if (auth.error) return auth.error;
+
+  try {
+    const body = await req.json();
+    const parsed = adjustSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: parsed.error.issues[0]?.message || "Invalid stock adjustment." },
+        { status: 400 }
+      );
+    }
+
+    const { ingredient_id, item_name, unit, action, qty, note } = parsed.data;
+    if (!ingredient_id && !item_name) {
+      return NextResponse.json(
+        { error: "Please select or enter an item name." },
+        { status: 400 }
+      );
+    }
+
+    const category = parsed.data.category?.trim() || null;
+    const movementDate = parsed.data.movement_date || getTodayIST();
+    const changeQty = action === "manual_add" ? Math.abs(qty) : -Math.abs(qty);
+    // Price is STRICTLY allowed only on additions, never on deductions or wastage
+    const storedPrice =
+      action === "manual_add" && parsed.data.price !== null && parsed.data.price !== undefined && parsed.data.price > 0
+        ? Number(parsed.data.price)
+        : null;
+
+    const result = await withTransaction(async (client) => {
+      if (category) {
+        await client.query(
+          `INSERT INTO inventory_categories (name) VALUES ($1) ON CONFLICT (name) DO NOTHING`,
+          [category]
+        );
+      }
+
+      let targetRow: {
+        id: number;
+        name: string;
+        unit: string;
+        category: string | null;
+        current_stock: number;
+        reorder_level: number;
+        updated_at: string;
+      } | null = null;
+      let createdNew = false;
+
+      if (ingredient_id) {
+        const updateRes = await client.query(
+          `UPDATE inventory_master
+           SET current_stock = current_stock + $1,
+               category = COALESCE($2, category),
+               updated_at = NOW()
+           WHERE id = $3
+           RETURNING
+             id, name, unit, category,
+             current_stock::float8 AS current_stock,
+             reorder_level::float8 AS reorder_level,
+             updated_at`,
+          [changeQty, category, ingredient_id]
+        );
+        targetRow = updateRes.rows[0] || null;
+      } else if (item_name) {
+        // Case-insensitive match against existing master item first
+        const existingRes = await client.query(
+          `SELECT id FROM inventory_master WHERE LOWER(name) = LOWER($1) LIMIT 1`,
+          [item_name]
+        );
+        if (existingRes.rows[0]) {
+          const updateRes = await client.query(
+            `UPDATE inventory_master
+             SET current_stock = current_stock + $1,
+                 category = COALESCE($2, category),
+                 updated_at = NOW()
+             WHERE id = $3
+             RETURNING
+               id, name, unit, category,
+               current_stock::float8 AS current_stock,
+               reorder_level::float8 AS reorder_level,
+               updated_at`,
+            [changeQty, category, existingRes.rows[0].id]
+          );
+          targetRow = updateRes.rows[0];
+        } else {
+          // Allow creating new item directly when adding OR removing (e.g. first-time staff entry)
+          const insertRes = await client.query(
+            `INSERT INTO inventory_master (name, unit, category, current_stock, reorder_level)
+             VALUES ($1, $2, $3, $4, 0)
+             RETURNING
+               id, name, unit, category,
+               current_stock::float8 AS current_stock,
+               reorder_level::float8 AS reorder_level,
+               updated_at`,
+            [item_name, unit, category, changeQty]
+          );
+          targetRow = insertRes.rows[0];
+          createdNew = true;
+        }
+      }
+
+      if (!targetRow) return null;
+
+      await client.query(
+        `INSERT INTO stock_movements (ingredient_id, movement_date, change_qty, price, reason, actor, note)
+         VALUES ($1, $2::date, $3, $4, $5, $6, $7)`,
+        [
+          targetRow.id,
+          movementDate,
+          changeQty,
+          storedPrice,
+          action,
+          auth.session.label,
+          note || null,
+        ]
+      );
+
+      return { item: targetRow, createdNew };
+    });
+
+    if (!result) {
+      return NextResponse.json({ error: "Ingredient not found." }, { status: 404 });
+    }
+
+    return NextResponse.json({
+      item: result.item,
+      createdNew: result.createdNew,
+      change_qty: changeQty,
+      movement_date: movementDate,
+      price: storedPrice,
+    });
+  } catch (err) {
+    console.error("POST /api/inventory/adjust error:", err);
+    return NextResponse.json({ error: "Failed to adjust stock." }, { status: 500 });
+  }
+}

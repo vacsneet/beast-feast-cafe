@@ -65,3 +65,4 @@ SESSION_SECRET="your-random-hex-secret"
 ## Database Schema
 
 Full SQL schema lives in [`sql/schema.sql`](./sql/schema.sql).
+# beast-feast-cafe

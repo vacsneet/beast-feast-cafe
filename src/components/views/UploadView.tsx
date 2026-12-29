@@ -35,6 +35,12 @@ interface CommitResult {
     deductionQty: number;
     projectedStock: number;
   }>;
+  skippedUntrackedIngredients?: Array<{
+    ingredientName: string;
+    unit: string;
+    neededQty: number;
+    usedInItems: string[];
+  }>;
   unmappedItems: Array<{ itemName: string; qty: number }>;
   mappedItemsCount: number;
   totalUnitsProcessed: number;
@@ -478,6 +484,24 @@ export function UploadView({ notify }: UploadViewProps) {
             )}
           </div>
 
+          {/* Skipped Untracked Ingredients (gracefully ignored) */}
+          {preview.skippedUntrackedIngredients?.length > 0 && (
+            <div className="rounded-xl border border-brand-light/40 bg-brand-soft/60 p-3.5 text-xs text-brand-dark">
+              <p className="font-bold">
+                {preview.skippedUntrackedIngredients.length} recipe ingredient(s) not in
+                Inventory yet — will be skipped (other available items still deduct):
+              </p>
+              <ul className="mt-1.5 space-y-0.5 text-ink-muted">
+                {preview.skippedUntrackedIngredients.map((s) => (
+                  <li key={s.ingredientName}>
+                    • <strong className="text-ink">{s.ingredientName}</strong> (
+                    {formatQty(s.neededQty)} {s.unit} used in {s.usedInItems.join(", ")})
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           {/* Unmapped Preview */}
           {preview.unmappedItems.length > 0 && (
             <div className="rounded-xl border border-line bg-canvas/60 p-3.5">
@@ -539,6 +563,22 @@ export function UploadView({ notify }: UploadViewProps) {
               </p>
             </div>
           </div>
+
+          {commitResult.skippedUntrackedIngredients &&
+            commitResult.skippedUntrackedIngredients.length > 0 && (
+              <div className="rounded-xl border border-brand-light/40 bg-brand-soft/60 p-3.5 text-xs text-brand-dark">
+                <p className="font-bold">
+                  Skipped (not in inventory yet):{" "}
+                  {commitResult.skippedUntrackedIngredients
+                    .map((s) => s.ingredientName)
+                    .join(", ")}
+                </p>
+                <p className="mt-0.5 text-ink-muted">
+                  When you add them to Inventory later, they&apos;ll automatically link to
+                  your recipes.
+                </p>
+              </div>
+            )}
 
           {commitResult.unmappedItems.length > 0 ? (
             <div className="rounded-xl border border-line bg-canvas/50 p-4 space-y-3">

@@ -54,12 +54,14 @@ export interface InventoryItem {
 }
 
 export interface InventorySuggestion {
-  id: number;
+  id: number | null;
   name: string;
   unit: string;
   category: string | null;
   current_stock: number;
   last_price: number | null;
+  source_kind: "inventory" | "recipe_untracked";
+  used_in_recipes?: string[];
 }
 
 export interface StockMovement {
@@ -82,10 +84,11 @@ export interface RecipeRow {
   id: number;
   source: "pos" | "zomato";
   external_item_name: string;
-  ingredient_id: number;
+  ingredient_id: number | null;
   ingredient_name: string;
   unit: string;
   qty_per_unit: number;
+  in_inventory: boolean;
 }
 
 export interface SalesUploadRecord {
@@ -131,6 +134,12 @@ export interface UploadPreviewResponse {
     currentStock: number;
     deductionQty: number;
     projectedStock: number;
+  }>;
+  skippedUntrackedIngredients: Array<{
+    ingredientName: string;
+    unit: string;
+    neededQty: number;
+    usedInItems: string[];
   }>;
   unmappedItems: Array<{ itemName: string; qty: number }>;
   mappedItemsCount: number;

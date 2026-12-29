@@ -15,6 +15,7 @@ import {
   Tag,
   ArrowDownCircle,
   ArrowUpCircle,
+  Link2,
 } from "lucide-react";
 import { formatDateShort, formatINR, formatQty, getTodayIST } from "@/lib/dates";
 import type {
@@ -76,6 +77,12 @@ export function InventoryView({ role, notify }: InventoryViewProps) {
   // Autocomplete state
   const [suggestions, setSuggestions] = useState<InventorySuggestion[]>([]);
   const [showSuggest, setShowSuggest] = useState(false);
+  const [autoLinkRecipes, setAutoLinkRecipes] = useState(true);
+  const [matchedRecipeHint, setMatchedRecipeHint] = useState<{
+    name: string;
+    unit: string;
+    usedIn: string[];
+  } | null>(null);
   const suggestRef = useRef<HTMLDivElement>(null);
 
   // Owner create/edit master ingredient modal
@@ -153,10 +160,24 @@ export function InventoryView({ role, notify }: InventoryViewProps) {
   }, []);
 
   const handleSelectSuggestion = (s: InventorySuggestion) => {
-    setSelectedItem(s);
-    setEntryName(s.name);
-    setEntryUnit(s.unit);
-    setEntryCategory(s.category || "");
+    if (s.source_kind === "recipe_untracked") {
+      setSelectedItem(null);
+      setEntryName(s.name);
+      setEntryUnit(s.unit || "g");
+      setEntryCategory("");
+      setMatchedRecipeHint({
+        name: s.name,
+        unit: s.unit || "g",
+        usedIn: s.used_in_recipes || [],
+      });
+      setAutoLinkRecipes(true);
+    } else {
+      setSelectedItem(s);
+      setEntryName(s.name);
+      setEntryUnit(s.unit);
+      setEntryCategory(s.category || "");
+      setMatchedRecipeHint(null);
+    }
     setShowSuggest(false);
   };
 
@@ -221,7 +242,9 @@ export function InventoryView({ role, notify }: InventoryViewProps) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ingredient_id:
-            selectedItem && selectedItem.name.toLowerCase() === trimmed.toLowerCase()
+            selectedItem &&
+            selectedItem.id !== null &&
+            selectedItem.name.toLowerCase() === trimmed.toLowerCase()
               ? selectedItem.id
               : undefined,
           item_name: trimmed,
@@ -233,6 +256,8 @@ export function InventoryView({ role, notify }: InventoryViewProps) {
           // Never send price on deductions or wastage
           price: entryAction === "manual_add" ? parsedPrice : null,
           note: entryNote.trim() || null,
+          auto_link_recipes: autoLinkRecipes,
+          link_recipe_name: matchedRecipeHint?.name || trimmed,
         }),
       });
       const data = await res.json();
@@ -240,13 +265,19 @@ export function InventoryView({ role, notify }: InventoryViewProps) {
 
       const priceMsg =
         entryAction === "manual_add" && data.price ? ` (${formatINR(data.price)})` : "";
+      const linkedMsg =
+        Array.isArray(data.linkedRecipes) && data.linkedRecipes.length > 0
+          ? ` — Linked to ${data.linkedRecipes.length} recipe(s)!`
+          : "";
       notify(
         "success",
-        `${REASON_LABELS[entryAction]}: ${data.item.name} ${formatQty(qty)} ${data.item.unit}${priceMsg}`
+        `${REASON_LABELS[entryAction]}: ${data.item.name} ${formatQty(qty)} ${data.item.unit}${priceMsg}${linkedMsg}`
       );
 
       setEntryName("");
       setSelectedItem(null);
+      setMatchedRecipeHint(null);
+      setAutoLinkRecipes(true);
       setEntryQty("");
       setEntryPrice("");
       setEntryNote("");
@@ -273,7 +304,9 @@ export function InventoryView({ role, notify }: InventoryViewProps) {
       category: item.category,
       current_stock: item.current_stock,
       last_price: null,
+      source_kind: "inventory",
     });
+    setMatchedRecipeHint(null);
     setEntryName(item.name);
     setEntryUnit(item.unit);
     setEntryCategory(item.category || "");
@@ -489,6 +522,7 @@ export function InventoryView({ role, notify }: InventoryViewProps) {
               onChange={(e) => {
                 setEntryName(e.target.value);
                 setSelectedItem(null);
+                setMatchedRecipeHint(null);
                 setShowSuggest(true);
               }}
               className="field-input"
@@ -503,33 +537,75 @@ export function InventoryView({ role, notify }: InventoryViewProps) {
                   : ""}
               </p>
             )}
-            {!isExistingMatch && entryName.trim() && (
+            {!isExistingMatch && matchedRecipeHint && (
+              <div className="mt-1.5 rounded-lg border border-brand-light/40 bg-brand-soft/70 p-2 text-xs text-brand-dark">
+                <div className="flex items-start gap-1.5 font-semibold">
+                  <Link2 className="h-3.5 w-3.5 shrink-0 text-brand mt-0.5" />
+                  <span>
+                    Used in recipe{matchedRecipeHint.usedIn.length > 1 ? "s" : ""}:{" "}
+                    <strong>{matchedRecipeHint.usedIn.join(", ")}</strong>
+                  </span>
+                </div>
+                <label className="mt-1 inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-medium">
+                  <input
+                    type="checkbox"
+                    checked={autoLinkRecipes}
+                    onChange={(e) => setAutoLinkRecipes(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-brand"
+                  />
+                  Same ingredient? Automatically link to these recipes when saved
+                </label>
+              </div>
+            )}
+            {!isExistingMatch && !matchedRecipeHint && entryName.trim() && (
               <p className="mt-1 text-xs font-medium text-positive">
-                New item — will be added to inventory automatically
+                New item — will be added to inventory (auto-links matching recipes)
               </p>
             )}
 
             {showSuggest && suggestions.length > 0 && (
-              <div className="absolute left-0 right-0 top-[68px] z-20 max-h-60 overflow-y-auto rounded-xl border border-line bg-surface shadow-lg">
-                {suggestions.map((s) => (
+              <div className="absolute left-0 right-0 top-[68px] z-20 max-h-64 overflow-y-auto rounded-xl border border-line bg-surface shadow-lg">
+                {suggestions.map((s, idx) => (
                   <button
-                    key={s.id}
+                    key={s.id !== null ? `inv-${s.id}` : `rec-${s.name}-${idx}`}
                     type="button"
                     onClick={() => handleSelectSuggestion(s)}
-                    className="flex w-full items-center justify-between border-b border-line/60 px-3 py-2.5 text-left text-sm transition-colors last:border-b-0 hover:bg-brand-soft"
+                    className={`flex w-full items-center justify-between border-b border-line/60 px-3 py-2.5 text-left text-sm transition-colors last:border-b-0 ${
+                      s.source_kind === "recipe_untracked"
+                        ? "bg-brand-soft/40 hover:bg-brand-soft"
+                        : "hover:bg-brand-soft"
+                    }`}
                   >
-                    <div>
-                      <div className="font-semibold text-ink">{s.name}</div>
-                      {s.category && (
-                        <div className="text-[11px] text-ink-muted">{s.category}</div>
-                      )}
-                    </div>
-                    <div className="ml-2 text-right text-xs text-ink-muted">
-                      <div className="font-bold text-brand-dark">
-                        {formatQty(s.current_stock)} {s.unit}
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 font-semibold text-ink">
+                        <span className="truncate">{s.name}</span>
+                        {s.source_kind === "recipe_untracked" && (
+                          <span className="shrink-0 inline-flex items-center gap-0.5 rounded-full bg-brand px-1.5 py-0.5 text-[10px] font-bold text-white">
+                            <Link2 className="h-2.5 w-2.5" />
+                            In Recipe
+                          </span>
+                        )}
                       </div>
-                      {isAddMode && s.last_price !== null && (
-                        <div className="text-[11px]">Last: {formatINR(s.last_price)}</div>
+                      {s.source_kind === "recipe_untracked" && s.used_in_recipes?.length ? (
+                        <div className="text-[11px] font-medium text-brand-light truncate">
+                          Used in: {s.used_in_recipes.join(", ")} — tap to link
+                        </div>
+                      ) : s.category ? (
+                        <div className="text-[11px] text-ink-muted">{s.category}</div>
+                      ) : null}
+                    </div>
+                    <div className="ml-2 shrink-0 text-right text-xs text-ink-muted">
+                      {s.source_kind === "recipe_untracked" ? (
+                        <div className="font-bold text-brand">{s.unit}</div>
+                      ) : (
+                        <>
+                          <div className="font-bold text-brand-dark">
+                            {formatQty(s.current_stock)} {s.unit}
+                          </div>
+                          {isAddMode && s.last_price !== null && (
+                            <div className="text-[11px]">Last: {formatINR(s.last_price)}</div>
+                          )}
+                        </>
                       )}
                     </div>
                   </button>

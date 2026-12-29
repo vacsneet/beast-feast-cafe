@@ -92,7 +92,7 @@ export async function POST(req: NextRequest) {
 
       const [recipesRes, inventoryRes] = await Promise.all([
         client.query<RecipeRowLike>(
-          `SELECT source, external_item_name, ingredient_id, qty_per_unit::float8 AS qty_per_unit
+          `SELECT source, external_item_name, ingredient_id, ingredient_name, unit, qty_per_unit::float8 AS qty_per_unit
            FROM recipes WHERE source = $1`,
           [parsed.source]
         ),
@@ -180,6 +180,7 @@ export async function POST(req: NextRequest) {
           dateRangeLabel: effectiveLabel,
           datesProcessed: datesToProcess,
           deductionsApplied: plan.deductions,
+          skippedUntrackedIngredients: plan.skippedUntrackedIngredients,
           unmappedItems: plan.unmappedItems,
           mappedItemsCount: plan.mappedItemsCount,
           totalUnitsProcessed: plan.totalUnitsProcessed,

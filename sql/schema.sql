@@ -59,14 +59,76 @@ CREATE TABLE IF NOT EXISTS inventory_master (
 ALTER TABLE inventory_master ADD COLUMN IF NOT EXISTS category TEXT;
 
 -- 7. Recipes / Bill of Materials (BOM)
+-- Supports multiple ingredients per menu item AND optional/untracked ingredients
+-- (ingredient_id may be NULL until the raw item is added to inventory_master)
 CREATE TABLE IF NOT EXISTS recipes (
   id SERIAL PRIMARY KEY,
   source TEXT NOT NULL CHECK (source IN ('pos', 'zomato')),
   external_item_name TEXT NOT NULL,    -- Exact name from POS or Zomato file
-  ingredient_id INT REFERENCES inventory_master(id) ON DELETE CASCADE,
-  qty_per_unit NUMERIC(10,2) NOT NULL, -- e.g., 6.5 for averaged Zomato Momos
-  UNIQUE (source, external_item_name, ingredient_id)
+  ingredient_id INT REFERENCES inventory_master(id) ON DELETE SET NULL,
+  ingredient_name TEXT,                -- Raw ingredient name (persists even if untracked)
+  unit TEXT,                           -- 'g', 'ml', 'pcs', 'pack', 'kg', 'l'
+  qty_per_unit NUMERIC(10,2) NOT NULL  -- e.g., 6.5 for averaged Zomato Momos
 );
+
+-- Safe migrations for existing installations
+ALTER TABLE recipes ALTER COLUMN ingredient_id DROP NOT NULL;
+ALTER TABLE recipes ADD COLUMN IF NOT EXISTS ingredient_name TEXT;
+ALTER TABLE recipes ADD COLUMN IF NOT EXISTS unit TEXT;
+
+-- Backfill ingredient_name and unit on any pre-existing rows
+UPDATE recipes r
+SET ingredient_name = COALESCE(r.ingredient_name, i.name),
+    unit = COALESCE(r.unit, i.unit)
+FROM inventory_master i
+WHERE r.ingredient_id = i.id
+  AND (r.ingredient_name IS NULL OR r.unit IS NULL);
+
+-- Change FK from ON DELETE CASCADE to ON DELETE SET NULL so deleting an inventory item
+-- keeps the recipe ingredient intact as "untracked"
+DO $$
+DECLARE
+  fk_name TEXT;
+BEGIN
+  SELECT conname INTO fk_name
+  FROM pg_constraint
+  WHERE conrelid = 'recipes'::regclass
+    AND contype = 'f'
+    AND confrelid = 'inventory_master'::regclass
+  LIMIT 1;
+  IF fk_name IS NOT NULL THEN
+    EXECUTE format('ALTER TABLE recipes DROP CONSTRAINT %I', fk_name);
+  END IF;
+  ALTER TABLE recipes
+    ADD CONSTRAINT recipes_ingredient_id_fkey
+    FOREIGN KEY (ingredient_id) REFERENCES inventory_master(id) ON DELETE SET NULL;
+EXCEPTION WHEN duplicate_object THEN
+  NULL;
+END $$;
+
+-- Drop old constraint requiring NOT NULL ingredient_id
+DO $$
+DECLARE
+  uq_name TEXT;
+BEGIN
+  SELECT conname INTO uq_name
+  FROM pg_constraint
+  WHERE conrelid = 'recipes'::regclass
+    AND contype = 'u'
+    AND pg_get_constraintdef(oid) LIKE '%ingredient_id%'
+  LIMIT 1;
+  IF uq_name IS NOT NULL THEN
+    EXECUTE format('ALTER TABLE recipes DROP CONSTRAINT %I', uq_name);
+  END IF;
+END $$;
+
+-- Case-insensitive unique index supporting both tracked & untracked ingredients
+CREATE UNIQUE INDEX IF NOT EXISTS idx_recipes_unique_item_ingredient
+  ON recipes (source, LOWER(external_item_name), LOWER(COALESCE(ingredient_name, '')));
+CREATE INDEX IF NOT EXISTS idx_recipes_ingredient_name_lower
+  ON recipes (LOWER(ingredient_name));
+CREATE INDEX IF NOT EXISTS idx_recipes_untracked
+  ON recipes (LOWER(ingredient_name)) WHERE ingredient_id IS NULL;
 
 -- 7. Upload Tracking (Duplicate Prevention)
 CREATE TABLE IF NOT EXISTS sales_uploads (

@@ -113,7 +113,19 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    return NextResponse.json({ item }, { status: 201 });
+    // Backward integration: auto-link matching untracked recipe rows
+    const linkRes = await query<{ source: string; external_item_name: string }>(
+      `UPDATE recipes
+       SET ingredient_id = $1, ingredient_name = $2, unit = $3
+       WHERE ingredient_id IS NULL AND LOWER(ingredient_name) = LOWER($2)
+       RETURNING source, external_item_name`,
+      [item.id, item.name, item.unit]
+    );
+
+    return NextResponse.json(
+      { item, linkedRecipes: linkRes.rows },
+      { status: 201 }
+    );
   } catch (err) {
     console.error("POST /api/inventory error:", err);
     return NextResponse.json({ error: "Failed to create ingredient." }, { status: 500 });

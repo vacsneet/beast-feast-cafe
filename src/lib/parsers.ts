@@ -399,7 +399,9 @@ export function parseSalesFile(filename: string, buffer: Buffer): ParsedSalesFil
 export interface RecipeRowLike {
   source: SalesSource;
   external_item_name: string;
-  ingredient_id: number;
+  ingredient_id: number | null;
+  ingredient_name?: string | null;
+  unit?: string | null;
   qty_per_unit: number | string;
 }
 
@@ -429,6 +431,12 @@ export interface DeductionPlan {
     deductionQty: number;
     projectedStock: number;
   }>;
+  skippedUntrackedIngredients: Array<{
+    ingredientName: string;
+    unit: string;
+    neededQty: number;
+    usedInItems: string[];
+  }>;
   unmappedItems: Array<{
     itemName: string;
     qty: number;
@@ -456,6 +464,10 @@ export function calculateDeductionPlan(
   }
 
   const deductionTotals = new Map<number, number>();
+  const skippedMap = new Map<
+    string,
+    { ingredientName: string; unit: string; neededQty: number; usedInSet: Set<string> }
+  >();
   const unmappedMap = new Map<string, { itemName: string; qty: number }>();
   let mappedItemsCount = 0;
   let totalUnitsProcessed = 0;
@@ -478,10 +490,30 @@ export function calculateDeductionPlan(
     for (const rec of itemRecipes) {
       const needed = Number(item.qty) * Number(rec.qty_per_unit);
       if (!Number.isFinite(needed) || needed === 0) continue;
-      deductionTotals.set(
-        rec.ingredient_id,
-        Number(((deductionTotals.get(rec.ingredient_id) ?? 0) + needed).toFixed(2))
-      );
+
+      // If ingredient is linked AND exists in inventory, deduct it normally.
+      // Otherwise, gracefully skip it without blocking other available ingredients!
+      if (rec.ingredient_id !== null && ingMap.has(rec.ingredient_id)) {
+        deductionTotals.set(
+          rec.ingredient_id,
+          Number(((deductionTotals.get(rec.ingredient_id) ?? 0) + needed).toFixed(2))
+        );
+      } else {
+        const skipName = (rec.ingredient_name || "Unnamed ingredient").trim();
+        const skipKey = skipName.toLowerCase();
+        const existing = skippedMap.get(skipKey);
+        if (existing) {
+          existing.neededQty = Number((existing.neededQty + needed).toFixed(2));
+          existing.usedInSet.add(item.itemName);
+        } else {
+          skippedMap.set(skipKey, {
+            ingredientName: skipName,
+            unit: rec.unit || "",
+            neededQty: Number(needed.toFixed(2)),
+            usedInSet: new Set([item.itemName]),
+          });
+        }
+      }
     }
   }
 
@@ -520,9 +552,19 @@ export function calculateDeductionPlan(
   deductions.sort((a, b) => a.ingredientName.localeCompare(b.ingredientName));
   negativeStockItems.sort((a, b) => a.projectedStock - b.projectedStock);
 
+  const skippedUntrackedIngredients = Array.from(skippedMap.values())
+    .map((s) => ({
+      ingredientName: s.ingredientName,
+      unit: s.unit,
+      neededQty: s.neededQty,
+      usedInItems: Array.from(s.usedInSet),
+    }))
+    .sort((a, b) => a.ingredientName.localeCompare(b.ingredientName));
+
   return {
     deductions,
     negativeStockItems,
+    skippedUntrackedIngredients,
     unmappedItems: Array.from(unmappedMap.values()).sort((a, b) => b.qty - a.qty),
     mappedItemsCount,
     totalUnitsProcessed,
